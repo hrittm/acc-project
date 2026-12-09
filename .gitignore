@@ -37,3 +37,12 @@ Thumbs.db
 # Local AI agent/skill directories
 .agents/
 .claude/
+
+# Hardware rig runtime data & local model
+hw_data/
+hw_live.csv
+hw_model.joblib
+
+# NASA C-MAPSS dataset & local validation output
+cmapss/
+cmapss_results.json

@@ -1,0 +1,4 @@
+model,precision,recall,f1,roc_auc,train_seconds
+Logistic Regression,0.629,0.963,0.761,0.989,0.62
+Random Forest,0.685,0.95,0.796,0.99,2.304
+Gradient Boosting,0.71,0.929,0.805,0.991,4.121
