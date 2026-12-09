@@ -257,6 +257,12 @@ def select(i):
     s.sel_name = NAMES[i]
 
 
+def inspect(i):
+    """Inspect: select the machine AND jump to its detail view."""
+    s.sel_name = NAMES[i]
+    s.view = VIEWS[1]
+
+
 def inject_selected():
     m = s.fleet[sel_i()]
     if not m["broken"] and m["fault"] is None:
@@ -306,11 +312,23 @@ if s.running:
 # ----------------------------------------------------------------------------
 st.title("🛠️ Predictive Maintenance Control Room")
 st.caption("Simulated fleet · failure alerts, remaining-useful-life and fault diagnosis · explainable AI")
-tab_fleet, tab_detail, tab_lab, tab_cost, tab_hw = st.tabs(
-    ["Fleet", "Machine detail", "Model lab", "Cost impact", "Live hardware"])
+# The tick loop reruns the script ~5x a second, which makes Streamlit's "running"
+# indicator (the runner icon and Stop button, top right) flicker on and off.
+st.markdown("<style>[data-testid='stStatusWidget']{display:none;}</style>", unsafe_allow_html=True)
+VIEWS = ["Fleet", "Machine detail", "Model lab", "Cost impact", "Live hardware"]
+# A view switcher (not st.tabs) so buttons can navigate: st.tabs cannot be switched from code.
+view = st.segmented_control("View", VIEWS, key="view", selection_mode="single",
+                             label_visibility="collapsed", default=VIEWS[0])
+if not view:
+    view = s.get("_last_view", VIEWS[0])
+s._last_view = view
 
 # ----- Fleet tab --------------------------------------------------------------
-with tab_fleet:
+if view == "Fleet":
+    # Breathing room between a card and its Inspect button (Streamlit's default gap is tight).
+    st.markdown(
+        "<style>.st-key-fleet_grid div[data-testid='stVerticalBlock'] { gap: 2.4rem; }</style>",
+        unsafe_allow_html=True)
     stats = [status_of(m, threshold) for m in s.fleet]
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Healthy", stats.count("HEALTHY"))
@@ -333,23 +351,25 @@ with tab_fleet:
 
     COLORS = {"HEALTHY": ("#d8f3dc", "#1b4332"), "WARNING": ("#fff3bf", "#7f5f00"),
               "CRITICAL": ("#ffc9c9", "#8a0000"), "BROKEN": ("#343a40", "#ffffff")}
-    for row in range(N_MACHINES // 4):
-        cols = st.columns(4)
-        for j, col in enumerate(cols):
-            m = s.fleet[row * 4 + j]
-            stt = status_of(m, threshold)
-            bg, fg = COLORS[stt]
-            dn = diag_name(m)
-            sub = "Breakdown" if m["broken"] else (f"RUL {rul_text(m)}" + (f" · {dn}" if dn and sm_prob(m) >= 0.3 else ""))
-            risk = "—" if m["broken"] else f"{sm_prob(m) * 100:.0f}%"
-            with col:
-                st.markdown(
-                    f"<div style='background:{bg};color:{fg};border-radius:12px;padding:10px 14px;'>"
-                    f"<div style='display:flex;justify-content:space-between;font-weight:700'>"
-                    f"<span>{m['name']}</span><span style='font-size:12px'>{stt}</span></div>"
-                    f"<div style='font-size:28px;font-weight:800;line-height:1.2'>{risk}</div>"
-                    f"<div style='font-size:12px'>{sub}</div></div>", unsafe_allow_html=True)
-                st.button("Inspect", key=f"insp_{m['id']}", on_click=select, args=(m["id"],))
+    with st.container(key="fleet_grid"):
+        for row in range(N_MACHINES // 4):
+            cols = st.columns(4)
+            for j, col in enumerate(cols):
+                m = s.fleet[row * 4 + j]
+                stt = status_of(m, threshold)
+                bg, fg = COLORS[stt]
+                dn = diag_name(m)
+                sub = "Breakdown" if m["broken"] else (f"RUL {rul_text(m)}" + (f" · {dn}" if dn and sm_prob(m) >= 0.3 else ""))
+                risk = "—" if m["broken"] else f"{sm_prob(m) * 100:.0f}%"
+                with col:
+                    st.markdown(
+                        f"<div style='background:{bg};color:{fg};border-radius:12px;padding:12px 14px;'>"
+                        f"<div style='display:flex;justify-content:space-between;font-weight:700'>"
+                        f"<span>{m['name']}</span><span style='font-size:12px'>{stt}</span></div>"
+                        f"<div style='font-size:28px;font-weight:800;line-height:1.2'>{risk}</div>"
+                        f"<div style='font-size:12px'>{sub}</div></div>", unsafe_allow_html=True)
+                    st.button("Inspect", key=f"insp_{m['id']}", on_click=inspect,
+                              args=(m["id"],), use_container_width=True)
 
     st.subheader("Maintenance priority")
     rows = []
@@ -370,7 +390,7 @@ with tab_fleet:
         st.success("All machines healthy. Press Start (autopilot will introduce faults), or inject one yourself.")
 
 # ----- Machine detail tab ---------------------------------------------------------
-with tab_detail:
+elif view == "Machine detail":
     m = s.fleet[sel_i()]
     st.subheader(f"{m['name']}  ·  {status_of(m, threshold)}")
     if m["broken"]:
@@ -459,7 +479,7 @@ with tab_detail:
             st.caption("Explanation appears when the risk rises above 25%.")
 
 # ----- Model lab tab --------------------------------------------------------------
-with tab_lab:
+elif view == "Model lab":
     st.subheader("How good are the models?")
     st.caption("All results are on held-out machines (split by machine, never by row).")
     met = load_json("metrics.json")
@@ -506,7 +526,7 @@ with tab_lab:
         show_png("plots/hw_confusion.png", width=420)
 
 # ----- Cost impact tab --------------------------------------------------------------
-with tab_cost:
+elif view == "Cost impact":
     st.subheader("Fleet-level impact: with vs without prediction")
     scored = score_fleet()
     n_fleet = scored["machine"].nunique()
@@ -543,7 +563,7 @@ with tab_cost:
                f"Missed failures: {missed}. Premature alerts: {false_alarms}. Simulation results, not real factory data.")
 
 # ----- Live hardware tab --------------------------------------------------------------
-with tab_hw:
+elif view == "Live hardware":
     st.subheader("Live hardware: ESP32 + MPU6050 + INA219 + DS18B20")
     live_path = BASE / "hw_live.csv"
     hw = None
