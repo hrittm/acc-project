@@ -3,10 +3,15 @@ Hardware tools for the ESP32 rig.
 
   python hw_tools.py collect --port COM3 --label healthy --session 1 --minutes 3
   python hw_tools.py train
-  python hw_tools.py live --port COM3          (feeds the dashboard's "Live hardware" tab)
+  python hw_tools.py live --port COM3              (feeds the dashboard's "Live hardware" tab)
+  python hw_tools.py live --port fake --scenario bearing --speed 6
 
 Labels: healthy, unbalance, overload, loose.  Port examples: COM3 (Windows), /dev/ttyUSB0 (Linux),
 /dev/cu.usbserial-xxxx (Mac).  Use --port fake to test everything without hardware.
+
+Both a real port and the simulated stream go through hw_stream.py: the same feature
+window, the same trained models (hw_model.joblib) and the same hw_live.csv row format,
+so the dashboard shows identical numbers from either source.
 """
 import argparse
 import csv
@@ -14,32 +19,30 @@ import time
 from collections import deque
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 
-FEATS = ["rms_x", "rms_y", "rms_z", "peak", "crest", "current_a", "temp_c"]
-ROLL = 5
+import hw_stream
+
+FEATS = hw_stream.FEATS
+ROLL = hw_stream.ROLL
+LABELS = hw_stream.LABELS
 DATA_DIR = Path("hw_data")
 RAW = DATA_DIR / "raw.csv"
-MODEL = Path("hw_model.joblib")
-LIVE = Path("hw_live.csv")
-LABELS = ["healthy", "unbalance", "overload", "loose"]
+MODEL = Path(hw_stream.MODEL_NAME)
+LIVE = Path(hw_stream.LIVE_NAME)
+
+# Old --label names map to the matching simulator preset.
+LABEL_SCENARIO = {"healthy": "normal", "unbalance": "bearing", "overload": "overheat", "loose": "loose"}
 
 
 # ------------------------------------------------------------------ input
 def parse(line):
-    p = line.strip().split(",")
-    if len(p) != 8 or p[0] != "DATA":
-        return None
-    try:
-        return [float(v) for v in p[1:]]
-    except ValueError:
-        return None
+    return hw_stream.parse(line)
 
 
 def fake_stream(label, fast):
-    """Synthetic rig data so you can test the pipeline before the hardware arrives."""
+    """Synthetic rig data in the *old* steady state of one label (collect only)."""
     rng = np.random.default_rng()
     temp = 28.0
     while True:
@@ -64,34 +67,7 @@ def stream(port, baud=115200, label="healthy", fast=False):
     if port == "fake":
         yield from fake_stream(label, fast)
         return
-    import serial  # pip install pyserial
-    with serial.Serial(port, baud, timeout=2) as ser:
-        while True:
-            v = parse(ser.readline().decode(errors="ignore"))
-            if v:
-                yield v
-
-
-# ------------------------------------------------------------------ features
-def featurize(window_df):
-    """window_df: last <=ROLL raw rows. Returns one row of features (same as training)."""
-    last = window_df[FEATS].iloc[-1]
-    mean = window_df[FEATS].mean().add_suffix("_mean")
-    std = window_df[FEATS].std().fillna(0).add_suffix("_std")
-    return pd.concat([last, mean, std]).to_frame().T
-
-
-def add_roll(df):
-    df = df.copy()
-    g = df.groupby("group")
-    for f in FEATS:
-        df[f + "_mean"] = g[f].transform(lambda x: x.rolling(ROLL, min_periods=1).mean())
-        df[f + "_std"] = g[f].transform(lambda x: x.rolling(ROLL, min_periods=1).std().fillna(0))
-    return df
-
-
-def feature_cols():
-    return FEATS + [f + "_mean" for f in FEATS] + [f + "_std" for f in FEATS]
+    yield from hw_stream.read_serial(port, baud)
 
 
 # ------------------------------------------------------------------ commands
@@ -116,55 +92,65 @@ def cmd_collect(a):
 
 
 def cmd_train(a):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from sklearn.ensemble import IsolationForest, RandomForestClassifier
-    from sklearn.metrics import ConfusionMatrixDisplay, classification_report
-    from sklearn.model_selection import GroupKFold, cross_val_predict
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-
-    raw = pd.read_csv(RAW)
-    df = add_roll(raw)
-    cols = feature_cols()
-    X, y, groups = df[cols], df["label"], df["group"]
-    print("Rows per label:\n", y.value_counts().to_string())
-    n_splits = min(5, groups.nunique())
-    clf = RandomForestClassifier(n_estimators=200, min_samples_leaf=2, random_state=0, n_jobs=-1)
-    # GroupKFold: whole recording sessions are held out, so the test is honest
-    pred = cross_val_predict(clf, X, y, groups=groups, cv=GroupKFold(n_splits=n_splits))
-    print(classification_report(y, pred))
-    ConfusionMatrixDisplay.from_predictions(y, pred, cmap="Blues", normalize="true")
-    plt.title("Hardware fault diagnosis (held-out sessions)")
-    Path("plots").mkdir(exist_ok=True)
-    plt.tight_layout(); plt.savefig("plots/hw_confusion.png", dpi=200); plt.close()
-
-    clf.fit(X, y)
-    iso = make_pipeline(StandardScaler(), IsolationForest(n_estimators=200, contamination=0.02, random_state=0))
-    iso.fit(X[y == "healthy"])
-    joblib.dump(dict(clf=clf, iso=iso, cols=cols), MODEL)
+    bundle, report = hw_stream.train_and_save(MODEL, raw_path=RAW if RAW.exists() else None)
+    print(f"Diagnosis trained on {bundle['diagnosis_trained_on']}.")
+    print("Normal operating bounds:", bundle["bounds"])
+    if report:
+        from sklearn.metrics import classification_report
+        y_true, y_pred, real = report
+        print("Held-out sessions" + (" (recordings)" if real else " (synthetic)"))
+        print(classification_report(y_true, y_pred, zero_division=0))
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            from sklearn.metrics import ConfusionMatrixDisplay
+            Path("plots").mkdir(exist_ok=True)
+            ConfusionMatrixDisplay.from_predictions(y_true, y_pred, cmap="Blues", normalize="true")
+            plt.title("Hardware fault diagnosis (held-out sessions)")
+            plt.tight_layout()
+            plt.savefig("plots/hw_confusion.png", dpi=200)
+            plt.close()
+            print("Saved plots/hw_confusion.png")
+        except Exception as exc:                      # plotting is optional
+            print("No confusion plot:", exc)
     print("Saved", MODEL)
 
 
 def cmd_live(a):
-    bundle = joblib.load(MODEL)
-    clf, iso, cols = bundle["clf"], bundle["iso"], bundle["cols"]
-    buf = deque(maxlen=ROLL)
-    with open(LIVE, "w", newline="") as f:   # fresh file each run
-        w = csv.writer(f)
-        w.writerow(["time"] + FEATS + ["state", "confidence", "anomaly"])
-        for v in stream(a.port, label=a.label, fast=a.fast):
-            buf.append(v)
-            X = featurize(pd.DataFrame(list(buf), columns=FEATS))[cols].astype(float)
-            proba = clf.predict_proba(X)[0]
-            k = int(np.argmax(proba))
-            score = float(iso.decision_function(X)[0])
-            w.writerow([time.time()] + v + [clf.classes_[k], round(float(proba[k]), 3), round(score, 4)])
-            f.flush()
-            print(f"{clf.classes_[k]:<10} conf={proba[k]:.2f} anomaly_score={score:+.3f}")
-            if a.seconds and len(buf) and time.time() - START > a.seconds:
-                break
+    bundle = hw_stream.ensure_model(MODEL)
+    if a.port == "fake":
+        scenario = a.scenario or LABEL_SCENARIO.get(a.label, "normal")
+        packets = hw_stream.Simulator(scenario).packets()
+        rate = None if a.fast else (a.speed or 1.0)
+        prime = ROLL - 1
+        print(f"Simulated stream: {hw_stream.SCENARIOS[scenario]['title']} -> {LIVE}")
+    else:
+        packets = hw_stream.read_serial(a.port, a.baud)
+        rate, prime = None, 0
+        print(f"Serial stream: {a.port} -> {LIVE}")
+
+    stop = None
+    timer = None
+    if a.seconds:
+        import threading
+        stop = threading.Event()
+        timer = threading.Timer(a.seconds, stop.set)
+        timer.start()
+
+    def report(res):
+        print(f"{res['state']:<10} conf={res['confidence']:.2f} "
+              f"risk48={res['risk48']:.2f} rul={res['rul_h']:.0f}h anomaly={res['anomaly']:+.3f}",
+              flush=True)
+
+    try:
+        hw_stream.run_stream(bundle, packets, LIVE, rate=rate, prime=prime,
+                             stop=stop, on_row=report)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        if timer:
+            timer.cancel()
 
 
 if __name__ == "__main__":
@@ -173,14 +159,19 @@ if __name__ == "__main__":
     for name in ("collect", "live"):
         p = sub.add_parser(name)
         p.add_argument("--port", default="COM3")
+        p.add_argument("--baud", type=int, default=115200)
         p.add_argument("--label", default="healthy", help="(fake mode) or class being recorded")
         p.add_argument("--fast", action="store_true", help="fake mode only: no delays")
         if name == "collect":
             p.add_argument("--session", default="1")
             p.add_argument("--minutes", type=float, default=3)
         else:
+            p.add_argument("--scenario", default=None, choices=list(hw_stream.SCENARIOS),
+                           help=f"fake mode preset: {', '.join(hw_stream.SCENARIOS)}")
+            p.add_argument("--speed", type=float, default=0,
+                           help="fake mode packets per second (0 = one per second)")
             p.add_argument("--seconds", type=float, default=0, help="stop after N seconds (0 = forever)")
     sub.add_parser("train")
     args = ap.parse_args()
-    START = time.time()
     {"collect": cmd_collect, "train": cmd_train, "live": cmd_live}[args.cmd](args)
+    

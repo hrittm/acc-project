@@ -2,8 +2,9 @@
 Predictive Maintenance Control Room (v2)       Run:  streamlit run app.py
 
 Needs in the same folder:  simulate.py, model.joblib, model_rul.joblib, model_diag.joblib
-(all created by:  python train.py).  Optional: metrics.json, plots/, cmapss_results.json,
-hw_live.csv (written by:  python hw_tools.py live --port COM3).
+(all created by:  python train.py).  Live hardware tab: hw_stream.py + hw_model.joblib
+(committed; rebuilt automatically if missing) + hw_live.csv (written by the tab's stream or by
+python hw_tools.py live --port COM3).  Optional: metrics.json, plots/, cmapss_results.json.
 """
 import json
 import time
@@ -16,6 +17,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+import hw_stream
 from simulate import FEATURES, SENSORS, add_features, build_dataset
 
 st.set_page_config(page_title="Predictive Maintenance Control Room", page_icon="🛠️", layout="wide")
@@ -45,6 +47,18 @@ HW_ACTIONS = {
     "overload": "Overload or friction: check for obstruction, seized bearing or excess load",
     "loose": "Loose mounting: tighten bolts and mounts",
 }
+HW_FEATURE_WORDS = {"rms_x": "X vibration", "rms_y": "Y vibration", "rms_z": "Z vibration",
+                    "peak": "Vibration peak", "crest": "Crest factor",
+                    "current_a": "Motor current", "temp_c": "Temperature"}
+HW_SCENARIOS = {k: v["title"] for k, v in hw_stream.SCENARIOS.items()}
+
+
+def hw_pretty(col):
+    if col.endswith("_mean"):
+        return f"{HW_FEATURE_WORDS[col[:-5]]} (avg)"
+    if col.endswith("_std"):
+        return f"{HW_FEATURE_WORDS[col[:-4]]} (variability)"
+    return HW_FEATURE_WORDS[col]
 
 
 # ----------------------------------------------------------------------------
@@ -75,6 +89,21 @@ def get_explainer():
     try:
         import shap
         return shap.TreeExplainer(fail_model)
+    except Exception:
+        return None
+
+
+@st.cache_resource
+def load_hw_bundle():
+    """The committed hardware model; trained from synthetic sessions if it is missing."""
+    return hw_stream.ensure_model(BASE / hw_stream.MODEL_NAME)
+
+
+@st.cache_resource
+def get_hw_explainer():
+    try:
+        import shap
+        return shap.TreeExplainer(load_hw_bundle()["risk"])
     except Exception:
         return None
 
@@ -155,14 +184,18 @@ def init_state():
         s.fleet = [new_machine(i) for i in range(N_MACHINES)]
         s.tally = dict(unplanned=0, planned=0, unneeded=0)
         s.running = False
-        s.sel_name = NAMES[0]
+    if "work_orders" not in s:
+        s.work_orders = []   # maintenance log; survives Start/Pause reruns, cleared by Reset
+    # sel_name is also the Fleet selectbox's widget key, and Streamlit drops a
+    # widget's state once that widget stops rendering (any other view). Mirror
+    # the last selection in _sel_name_last so switching tabs keeps the machine.
+    if "sel_name" not in s:
+        s.sel_name = s.get("_sel_name_last", NAMES[0])
+    s._sel_name_last = s.sel_name
 
 
 init_state()
 s = st.session_state
-# The machine picker only exists in the Fleet view; re-assigning keeps its value alive.
-if "sel_name" in s:
-    s.sel_name = s.sel_name
 
 
 def sel_i():
@@ -196,6 +229,57 @@ def rul_text(m):
 def diag_name(m):
     d = sm_diag(m)
     return diag_model.classes_[int(np.argmax(d))] if d.sum() > 0 else None
+
+
+def top_driver(m):
+    """The feature with the largest positive SHAP push toward failure in the last window.
+
+    None when there is no explanation to give (no window scored yet, shap missing,
+    or nothing pushes toward failure).
+    """
+    if m["last_X"] is None:
+        return None
+    explainer = get_explainer()
+    if explainer is None:
+        return None
+    try:
+        vals = pd.Series(shap_pos(explainer.shap_values(m["last_X"]))[0], index=FEATURES)
+    except Exception:
+        return None
+    vals = vals.dropna()
+    if vals.empty or float(vals.max()) <= 0:
+        return None
+    return pretty(str(vals.idxmax()))
+
+
+# Threshold below which the app shows no diagnosis at all (same gate as the detail view).
+DIAG_MIN_RISK = 0.25
+
+
+def work_order(m, c_break, c_plan):
+    """One row for the maintenance log, built from what the app knows at dispatch time."""
+    risk = 0.0 if m["broken"] else sm_prob(m)
+    if m["broken"]:
+        status = "Unplanned breakdown"
+        saved = 0.0          # breakdown already happened; a visit now saves nothing
+    elif m["fault"] is not None:
+        status = "Planned maintenance"
+        saved = float(c_break) - float(c_plan)
+    else:
+        status = "Unnecessary visit"
+        saved = 0.0          # no fault existed, so nothing was avoided
+    # Diagnosis and driver are only meaningful once the risk has actually risen.
+    explained = m["broken"] or risk >= DIAG_MIN_RISK
+    fault = diag_name(m) if explained else None
+    driver = top_driver(m) if explained else None
+    return {
+        "Timestamp (UTC)": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M:%S"),
+        "Machine": m["name"],
+        "Fault type (predicted)": FAULT_LABELS.get(fault, fault) if fault else "No fault predicted",
+        "Top sensor driver": driver or "—",
+        "Cost saved (USD)": round(float(saved), 2),
+        "Status": status,
+    }
 
 
 def inject(m, mode):
@@ -258,11 +342,13 @@ def toggle_run():
 
 def select(i):
     s.sel_name = NAMES[i]
+    s._sel_name_last = NAMES[i]
 
 
 def inspect(i):
     """Inspect: select the machine AND jump to its detail view."""
     s.sel_name = NAMES[i]
+    s._sel_name_last = NAMES[i]
     s.view = VIEWS[1]
 
 
@@ -275,6 +361,8 @@ def inject_selected():
 
 def dispatch():
     m = s.fleet[sel_i()]
+    # Log the work order before the machine is reset, using the numbers on screen right now.
+    s.work_orders.append(work_order(m, s.c_break, s.c_plan))
     if m["broken"]:
         pass   # breakdown already counted as unplanned
     elif m["fault"] is not None:
@@ -285,7 +373,7 @@ def dispatch():
 
 
 def reset_all():
-    for k in ("fleet", "tally", "running", "sel_name"):
+    for k in ("fleet", "tally", "running", "sel_name", "_sel_name_last", "work_orders"):
         s.pop(k, None)
     init_state()
 
@@ -301,9 +389,9 @@ with st.sidebar:
     autopilot = st.checkbox("Autopilot: random faults appear in the fleet", value=True)
     hw_refresh = st.checkbox("Auto-refresh the hardware tab", value=False)
     st.subheader("Cost assumptions")
-    c_break = st.number_input("Unplanned breakdown cost", 1000, 100000, 10000, 500)
-    c_plan = st.number_input("Planned maintenance cost", 100, 50000, 2000, 100)
-    c_false = st.number_input("Extra cost per false alarm", 0, 10000, 500, 100)
+    c_break = st.number_input("Unplanned breakdown cost", 1000, 100000, 10000, 500, key="c_break")
+    c_plan = st.number_input("Planned maintenance cost", 100, 50000, 2000, 100, key="c_plan")
+    c_false = st.number_input("Extra cost per false alarm", 0, 10000, 500, 100, key="c_false")
     st.caption("All costs are illustrative assumptions for the simulation.")
     st.button("Reset everything", on_click=reset_all)
 
@@ -344,7 +432,9 @@ if view == "Fleet":
 
     c1, c2, c3, c4, c5 = st.columns([1, 1.4, 1.5, 1.2, 1.5])
     c1.button("⏸ Pause" if s.running else "▶ Start", on_click=toggle_run)
-    c2.selectbox("Machine", NAMES, key="sel_name", label_visibility="collapsed")
+    c2.selectbox("Machine", NAMES, index=NAMES.index(s.sel_name), key="sel_name",
+                 label_visibility="collapsed")
+    s._sel_name_last = s.sel_name
     c3.selectbox("Failure mode", list(FAULT_LABELS), format_func=FAULT_LABELS.get,
                  key="fault_choice", label_visibility="collapsed")
     sel = s.fleet[sel_i()]
@@ -391,6 +481,74 @@ if view == "Fleet":
         st.dataframe(tbl, hide_index=True)
     else:
         st.success("All machines healthy. Press Start (autopilot will introduce faults), or inject one yourself.")
+
+    # ----- maintenance work orders (audit trail of Send technician) -------------------
+    st.divider()
+    wo_head, wo_btn = st.columns([2.1, 1.9])
+    with wo_head:
+        st.subheader("Maintenance work orders")
+        st.caption("One row per technician dispatch. Cost saved = unplanned breakdown cost − planned "
+                   "maintenance cost, and only when a predicted fault was actually caught before breakdown. "
+                   "Fault type and sensor driver are filled once the risk has risen above 25%; on a quiet "
+                   "machine the row says no fault was predicted.")
+    wo = pd.DataFrame(s.work_orders)
+    with wo_btn:
+        if wo.empty:
+            st.download_button("⬇️ Download maintenance report (CSV)", data=b"",
+                               file_name="maintenance_work_orders.csv", disabled=True,
+                               help="No work orders yet — send a technician first.",
+                               use_container_width=True)
+        else:
+            csv_rows = wo.copy()
+            csv_rows["Cost saved (USD)"] = csv_rows["Cost saved (USD)"].map(
+                lambda v: f"{v:.2f}")
+            # utf-8-sig: Excel needs the BOM to read the ° / · characters and the en dash as UTF-8.
+            st.download_button(
+                "⬇️ Download maintenance report (CSV)",
+                data=csv_rows.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"maintenance_work_orders_{pd.Timestamp.now(tz='UTC'):%Y-%m-%d}.csv",
+                mime="text/csv", use_container_width=True)
+
+    if wo.empty:
+        st.info("No work orders yet. Send a technician to a machine and the dispatch is logged here.")
+    else:
+        tw = s.tally
+        saved_total = float(wo["Cost saved (USD)"].sum())
+        unneeded_cost = tw["unneeded"] * (c_plan + c_false)
+        net = saved_total - unneeded_cost
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Work orders", len(wo), help="Every Send technician click, faults or not.")
+        m2.metric("Cost saved on caught faults", f"{saved_total:,.0f}",
+                  help=f"{tw['planned']} dispatch(es) with a predicted fault, each saving the difference "
+                       f"between the two costs at the moment it was logged.")
+        m3.metric("Cost of unnecessary visits", f"{unneeded_cost:,.0f}",
+                  help=f"{tw['unneeded']} dispatch(es) with no fault, each costing {c_plan + c_false:,.0f}.")
+        m4.metric("Net saving", f"{net:,.0f}",
+                  help="Session cost above is what the fleet actually cost; without intervention the "
+                       "machines that failed or were caught would each have cost the breakdown cost.")
+        st.dataframe(wo, hide_index=True, use_container_width=True,
+                     column_config={
+                         # Explicit widths, or the last column gets clipped at the table edge.
+                         "Timestamp (UTC)": st.column_config.TextColumn(width=145),
+                         "Machine": st.column_config.TextColumn(width=75),
+                         "Fault type (predicted)": st.column_config.TextColumn(width=140),
+                         "Top sensor driver": st.column_config.TextColumn(width=140),
+                         "Cost saved (USD)": st.column_config.NumberColumn(width=110, format="%.0f"),
+                         "Status": st.column_config.TextColumn(width=155)})
+        cost_no_action = (tw["unplanned"] + tw["planned"]) * c_break
+        reconciled_net = cost_no_action - cost
+        rate_note = (
+            "" if abs(net - reconciled_net) < 0.01
+            else f" (At current sidebar rates, net saving = {reconciled_net:,.0f}; historical rows keep the rates active when logged.)"
+        )
+        st.caption(
+            f"Reconciliation: {tw['unplanned']} breakdown(s) × {c_break:,.0f} + {tw['planned']} planned × "
+            f"{c_plan:,.0f} + {tw['unneeded']} unnecessary × {c_plan + c_false:,.0f} = "
+            f"{cost:,.0f} session cost (header). Without intervention the "
+            f"{tw['unplanned'] + tw['planned']} machines that broke or were caught would have cost "
+            f"{cost_no_action:,.0f}, so net saving = {cost_no_action:,.0f} − {cost:,.0f} = {reconciled_net:,.0f}. "
+            f"The CSV holds these {len(wo)} rows; its cost column sums to {saved_total:,.0f}, and "
+            f"{saved_total:,.0f} − {unneeded_cost:,.0f} spent on unnecessary visits = {net:,.0f}.{rate_note}")
 
 # ----- Machine detail tab ---------------------------------------------------------
 elif view == "Machine detail":
@@ -568,46 +726,213 @@ elif view == "Cost impact":
 # ----- Live hardware tab --------------------------------------------------------------
 elif view == "Live hardware":
     st.subheader("Live hardware: ESP32 + MPU6050 + INA219 + DS18B20")
-    live_path = BASE / "hw_live.csv"
-    hw = None
-    if live_path.exists():
-        try:
-            hw = pd.read_csv(live_path, on_bad_lines="skip").tail(240)
-        except Exception:
-            hw = None
+    live_path = BASE / hw_stream.LIVE_NAME
+    bundle = load_hw_bundle()
+    stream = hw_stream.stream_for(live_path, BASE / hw_stream.MODEL_NAME)
+    running = stream.alive
+    source_now = stream.info.get("source")
+
+    # ---- Stream mode control (top of the tab, as on stage) --------------------
+    with st.container(border=True):
+        mcol, bcol = st.columns([1.5, 2])
+        with mcol:
+            mode = st.segmented_control(
+                "Stream mode", ["Simulated live stream", "Serial / hardware port"],
+                key="hw_mode", selection_mode="single", default="Simulated live stream")
+            mode = mode or "Simulated live stream"
+        with bcol:
+            if running and source_now == "sim":
+                st.markdown(
+                    "<div style='display:inline-block;background:#ffe8cc;color:#8a3b00;border-radius:999px;"
+                    "padding:6px 14px;font-weight:700;font-size:13px;letter-spacing:.02em'>"
+                    "● SIMULATED STREAM ACTIVE · telemetry generated, inference real</div>",
+                    unsafe_allow_html=True)
+            elif running:
+                st.markdown(
+                    "<div style='display:inline-block;background:#d8f3dc;color:#1b4332;border-radius:999px;"
+                    "padding:6px 14px;font-weight:700;font-size:13px;letter-spacing:.02em'>"
+                    "● HARDWARE STREAM ACTIVE · live port</div>",
+                    unsafe_allow_html=True)
+            else:
+                st.markdown(
+                    "<div style='display:inline-block;background:#eceff1;color:#455a64;border-radius:999px;"
+                    "padding:6px 14px;font-weight:700;font-size:13px;letter-spacing:.02em'>"
+                    "○ STREAM IDLE</div>", unsafe_allow_html=True)
+
+        if mode == "Simulated live stream":
+            c1, c2, c3, c4 = st.columns([2.1, 1.7, 1.1, 1.1])
+            scenario_keys = list(HW_SCENARIOS)
+            scenario = c1.selectbox(
+                "Scenario preset", scenario_keys, format_func=HW_SCENARIOS.get,
+                index=scenario_keys.index(s.get("hw_scenario_last", "normal")),
+                key="hw_scenario", disabled=running)
+            s.hw_scenario_last = scenario
+            rate = c2.slider("Packets per second (time compression)", 2.0, 12.0, 6.0, 1.0,
+                             key="hw_rate", disabled=running)
+            c2.caption(f"A healthy → critical run takes about {hw_stream.PACKETS_PER_RUN / rate:.0f} s.")
+            start_click = c3.button("⏸ Pause" if running else "▶ Start stream",
+                                    key="hw_start", use_container_width=True)
+            reset_click = c4.button("⟲ Reset buffer", key="hw_reset", use_container_width=True)
+            if start_click:
+                if running:
+                    stream.stop()
+                else:
+                    stream.start("sim", scenario=scenario, rate=rate)
+                st.rerun()
+            if reset_click:
+                stream.reset()
+                st.rerun()
+        else:
+            c1, c2, c3, c4 = st.columns([2.1, 1.7, 1.1, 1.1])
+            port = c1.text_input("Serial port", value="/dev/ttyUSB0", key="hw_port")
+            baud = c2.selectbox("Baud rate", [115200, 9600], index=0, key="hw_baud")
+            start_click = c3.button("⏸ Pause" if running else "▶ Start reading",
+                                    key="hw_start_serial", use_container_width=True)
+            reset_click = c4.button("⟲ Reset buffer", key="hw_reset_serial", use_container_width=True)
+            c2.caption("Same reader as `python hw_tools.py live --port …`.")
+            if start_click:
+                if running:
+                    stream.stop()
+                else:
+                    stream.start("serial", port=port, baud=int(baud))
+                st.rerun()
+            if reset_click:
+                stream.reset()
+                st.rerun()
+
+    if stream.error:
+        st.error(stream.error)
+
+    hw = hw_stream.read_live(live_path, tail=240)
     if hw is None or hw.empty:
-        st.info("No hardware data yet. Plug in the ESP32 and run:  `python hw_tools.py live --port COM3`  "
-                "(train it first with `python hw_tools.py train`). Tick *Auto-refresh the hardware tab* in the sidebar.")
+        if running:
+            st.info("Starting stream — waiting for the first packets...")
+        else:
+            st.info("No telemetry yet. Pick a preset above and press **Start stream** — no ESP32 needed. "
+                    "For a real rig: plug it in, choose **Serial / hardware port**, or run "
+                    "`python hw_tools.py live --port COM3` and tick *Auto-refresh the hardware tab* in the sidebar.")
     else:
+        hw = hw.assign(vib_rms=np.sqrt(hw["rms_x"] ** 2 + hw["rms_y"] ** 2 + hw["rms_z"] ** 2))
         last = hw.iloc[-1]
-        fresh = (time.time() - float(last["time"])) < 6
+        age = time.time() - float(last["time"])
+        fresh = age < 6
         state = str(last["state"])
-        anomalous = float(last["anomaly"]) < 0
-        if not fresh:
-            st.warning("Hardware feed is stale (no new data for a few seconds).")
+        anomalous = float(last["anomaly"]) < -0.05
+        if running and not fresh and not stream.error:
+            st.warning("The stream has not written a packet for a few seconds.")
+        elif not running and age > 6:
+            st.caption(f"Stream paused — showing the last {len(hw)} packets (buffer kept for the stage).")
         if state == "healthy" and not anomalous:
-            st.success(f"✅ {HW_ACTIONS['healthy']}")
+            st.success("✅ Normal operation — every sensor is inside its normal operating band.")
+        elif state == "healthy":
+            st.warning("⚠️ Vibration signature is drifting outside the healthy envelope. Watch the trend.")
         else:
             st.error(f"⚠️ Detected: **{state}**. {HW_ACTIONS.get(state, '')}")
-        h1, h2, h3, h4 = st.columns(4)
-        h1.metric("Diagnosis", state, f"{float(last['confidence']) * 100:.0f}% confidence", delta_color="off")
-        h2.metric("Vibration RMS (g)", f"{np.sqrt(last['rms_x']**2 + last['rms_y']**2 + last['rms_z']**2):.3f}")
-        h3.metric("Motor current (A)", f"{last['current_a']:.2f}")
-        h4.metric("Temperature (°C)", f"{last['temp_c']:.1f}")
-        st.caption(f"Anomaly score {float(last['anomaly']):+.3f}  (below 0 means the behaviour is unlike anything seen when healthy)")
-        hw = hw.assign(vib_rms=np.sqrt(hw["rms_x"] ** 2 + hw["rms_y"] ** 2 + hw["rms_z"] ** 2))
-        figh = make_subplots(rows=2, cols=2, subplot_titles=["Vibration RMS (g)", "Crest factor",
-                                                             "Motor current (A)", "Temperature (°C)"],
-                             vertical_spacing=0.16, horizontal_spacing=0.08)
-        for k, col in enumerate(["vib_rms", "crest", "current_a", "temp_c"]):
-            figh.add_trace(go.Scatter(y=hw[col], mode="lines", showlegend=False),
-                           row=k // 2 + 1, col=k % 2 + 1)
-        figh.update_layout(height=420, margin=dict(l=10, r=10, t=40, b=10))
-        st.plotly_chart(figh, key="hw_chart")
+
+        k = st.columns(6)
+        k[0].metric("Vibration RMS", f"{last['vib_rms']:.3f} g")
+        k[1].metric("Crest factor", f"{last['crest']:.2f}")
+        k[2].metric("Motor current", f"{last['current_a']:.2f} A")
+        k[3].metric("Temperature", f"{last['temp_c']:.1f} °C")
+        k[4].metric("48 h failure risk", f"{float(last['risk48']) * 100:.0f}%")
+        rul = float(last["rul_h"])
+        k[5].metric("Predicted RUL", f"{rul:.0f} h" if rul < hw_stream.SIM_HOURS - 2
+                    else f"{hw_stream.SIM_HOURS:.0f}+ h")
+
+        # ---- Live charts against normal operating bounds ----------------------
+        view_df = hw.tail(120).reset_index(drop=True)
+        b = bundle["bounds"]
+        series = [("vib_rms", "Vibration RMS (g)", b["vib_rms"], "#2e86ab"),
+                  ("current_a", "Motor current (A)", b["current_a"], "#f6a721"),
+                  ("temp_c", "Temperature (°C)", b["temp_c"], "#e4572e")]
+        figh = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.10,
+                             subplot_titles=[f"{name} · normal < {bound:g}" for _, name, bound, _ in series])
+        for row, (col, _name, bound, color) in enumerate(series, start=1):
+            figh.add_trace(go.Scatter(y=view_df[col], mode="lines", showlegend=False,
+                                      line=dict(color=color, width=2)), row=row, col=1)
+            figh.add_hrect(y0=0, y1=bound, fillcolor="#2e86ab", opacity=0.07, line_width=0,
+                           row=row, col=1)
+            figh.add_hline(y=bound, line_dash="dot", line_color="#8a8a8a", row=row, col=1)
+        figh.update_layout(height=430, margin=dict(l=10, r=10, t=36, b=10))
+        figh.update_xaxes(title_text="packets (newest at the right)", row=3, col=1)
+        st.plotly_chart(figh, key="hw_chart", config=dict(displayModeBar=False))
+
+        # ---- Live model output ------------------------------------------------
+        m1, m2, m3 = st.columns([1, 1.15, 1.55])
+        with m1:
+            gauge = go.Figure(go.Indicator(
+                mode="gauge+number", value=float(last["risk48"]) * 100,
+                number={"suffix": "%", "valueformat": ".0f"},
+                title={"text": f"Failure risk, next {hw_stream.RISK_HORIZON_H:.0f} h"},
+                gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#222"},
+                       "steps": [{"range": [0, 30], "color": "#8fd694"},
+                                 {"range": [30, 60], "color": "#ffd166"},
+                                 {"range": [60, 100], "color": "#ef476f"}]}))
+            gauge.update_layout(height=230, margin=dict(l=20, r=20, t=50, b=10))
+            st.plotly_chart(gauge, key="hw_risk_gauge", config=dict(displayModeBar=False))
+        with m2:
+            st.metric("Top fault diagnosis", state.title(), f"{float(last['confidence']) * 100:.0f}% confidence",
+                      delta_color="off")
+            st.metric("Predicted remaining life", f"{rul:.0f} h" if rul < hw_stream.SIM_HOURS - 2
+                      else f"{hw_stream.SIM_HOURS:.0f}+ h")
+            st.caption(f"Anomaly score {float(last['anomaly']):+.3f} — below 0 means the behaviour is unlike "
+                       f"anything seen when healthy.")
+            if state != "healthy":
+                st.caption(HW_ACTIONS.get(state, ""))
+        with m3:
+            st.markdown("**What is driving the risk (SHAP, live)**")
+            explainer = get_hw_explainer()
+            if explainer is None:
+                st.caption("Install the `shap` package to enable explanations.")
+            else:
+                window = view_df.tail(hw_stream.ROLL)[hw_stream.FEATS].astype(float)
+                X_row = hw_stream.feature_row(window, bundle["cols"])
+                sv = shap_pos(explainer.shap_values(X_row))[0]
+                vals = pd.Series(sv, index=bundle["cols"])
+                top = vals.reindex(vals.abs().sort_values(ascending=False).index)[:5][::-1]
+                figsh = go.Figure(go.Bar(
+                    x=top.values, y=[hw_pretty(f) for f in top.index], orientation="h",
+                    marker_color=["#ef476f" if v > 0 else "#06d6a0" for v in top.values]))
+                figsh.update_layout(height=210, margin=dict(l=10, r=10, t=10, b=10),
+                                    xaxis_title="pushes risk up (red) / down (green)")
+                st.plotly_chart(figsh, key="hw_shap", config=dict(displayModeBar=False))
+
+        st.caption("**Simulated live stream** generates realistic sensor packets (noise, drift and a "
+                   "scenario ramp) because no ESP32 is attached. Everything downstream is real: the same "
+                   "feature window, the trained diagnosis, anomaly, remaining-life and 48 h risk models run on "
+                   "every packet — switch to **Serial / hardware port** and the identical code runs on the rig.")
 
 # ----------------------------------------------------------------------------
 # Keep ticking
 # ----------------------------------------------------------------------------
-if s.running or hw_refresh:
-    time.sleep(speed if s.running else 1.0)
+# st.rerun() aborts a run instead of finishing it, and an aborted run never tells the
+# browser to drop elements the new view no longer has. While the loop is ticking, that
+# left the previous view's tail on screen (a stray metric or the last section of Model
+# lab under Cost impact). Letting the first run after a view change finish clears it.
+switched_view = s.get("_view_seen") != view
+s._view_seen = view
+
+tick_interval = None
+if s.running:
+    tick_interval = speed
+elif view == "Live hardware" and hw_stream.any_stream_alive():
+    tick_interval = 0.25      # live tab: refresh while a stream is writing packets
+elif hw_refresh:
+    tick_interval = 1.0
+
+if switched_view:
+    # Let this first run after a view switch finish so old-view leftovers clear;
+    # if a loop is active, schedule a one-shot fragment tick to resume it.
+    if tick_interval is not None:
+        s._defer_tick = True
+
+        @st.fragment(run_every=tick_interval)
+        def _resume_tick():
+            if s.pop("_defer_tick", False):
+                return
+            st.rerun()
+
+        _resume_tick()
+elif tick_interval is not None:
+    time.sleep(tick_interval)
     st.rerun()
