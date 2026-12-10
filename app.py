@@ -160,6 +160,9 @@ def init_state():
 
 init_state()
 s = st.session_state
+# The machine picker only exists in the Fleet view; re-assigning keeps its value alive.
+if "sel_name" in s:
+    s.sel_name = s.sel_name
 
 
 def sel_i():
