@@ -107,7 +107,7 @@ def cmd_train(a):
             from sklearn.metrics import ConfusionMatrixDisplay
             Path("plots").mkdir(exist_ok=True)
             ConfusionMatrixDisplay.from_predictions(y_true, y_pred, cmap="Blues", normalize="true")
-            plt.title("Hardware fault diagnosis (held-out sessions)")
+            plt.title("Hardware fault diagnosis (" + ("held-out recorded sessions)" if real else "held-out synthetic sessions)"))
             plt.tight_layout()
             plt.savefig("plots/hw_confusion.png", dpi=200)
             plt.close()

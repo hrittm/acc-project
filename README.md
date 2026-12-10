@@ -10,7 +10,7 @@ The Streamlit control room has five views:
 
 1. **Fleet** — 8-machine live grid with health status (`HEALTHY`, `WARNING`, `CRITICAL`, `BROKEN`), fault injection, technician dispatch, maintenance priority table, and a **Maintenance work orders** audit log with CSV export.
 2. **Machine detail** — Per-machine 4-sensor time series, 48 h failure-risk gauge, RUL prediction vs. simulation truth, fault diagnosis confidence, and live SHAP feature explanations.
-3. **Model lab** — Held-out model comparison (Logistic Regression, Random Forest, Gradient Boosting), RUL scatter plot, fault diagnosis confusion matrix, SHAP summary, NASA C-MAPSS FD001 validation, and hardware confusion matrix.
+3. **Model lab** — Held-out model comparison (Logistic Regression, Random Forest, Gradient Boosting), RUL scatter plot, fault diagnosis confusion matrix, SHAP summary, NASA C-MAPSS FD001 validation, and hardware-pipeline confusion matrix (trained on synthetic sessions until real rig recordings are collected).
 4. **Cost impact** — Fleet-level cost comparison (run-to-failure vs. predictive maintenance) using configurable sidebar cost assumptions.
 5. **Live hardware** — Unified real-time pipeline (`hw_stream.py`) supporting both a **Simulated live stream** (normal, bearing wear, overheat drift, electrical load spike, loose mounting) and a **Serial / hardware port** for the ESP32 rig, with live 48 h risk, diagnosis, RUL, anomaly score, and SHAP drivers.
 
@@ -45,6 +45,10 @@ The Streamlit control room has five views:
 ├── vercel.json                # Vercel configuration
 └── LICENSE                    # MIT License
 ```
+
+## Data Honesty
+
+The fleet view and the simulated live stream use generated telemetry; model inference runs on every packet. Real-rig numbers appear only after collecting and training on real ESP32 recordings (`python hw_tools.py collect` followed by `python hw_tools.py train`).
 
 ## Setup
 

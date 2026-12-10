@@ -7,6 +7,8 @@ Needs in the same folder:  simulate.py, model.joblib, model_rul.joblib, model_di
 python hw_tools.py live --port COM3).  Optional: metrics.json, plots/, cmapss_results.json.
 """
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -66,12 +68,20 @@ def hw_pretty(col):
 # ----------------------------------------------------------------------------
 @st.cache_resource
 def load_models():
+    def _load():
+        return (
+            joblib.load(BASE / "model.joblib"),
+            joblib.load(BASE / "model_rul.joblib"),
+            joblib.load(BASE / "model_diag.joblib"),
+        )
+
     try:
-        fail = joblib.load(BASE / "model.joblib")
-        rul = joblib.load(BASE / "model_rul.joblib")
-        diag = joblib.load(BASE / "model_diag.joblib")
+        fail, rul, diag = _load()
     except FileNotFoundError:
         return None
+    except Exception:
+        subprocess.run([sys.executable, str(BASE / "train.py")], cwd=BASE, check=True)
+        fail, rul, diag = _load()
     for m in (fail, rul, diag):
         m.n_jobs = 1   # much faster for tiny batches
     return fail, rul, diag
@@ -683,7 +693,12 @@ elif view == "Model lab":
         st.info("Download NASA C-MAPSS and run `python cmapss_validate.py` to show real-data validation here.")
 
     if (BASE / "plots/hw_confusion.png").exists():
-        st.markdown("**6. Real hardware fault diagnosis (held-out recording sessions)**")
+        real = load_hw_bundle().get("diagnosis_trained_on") == "recordings"
+        if real:
+            st.markdown("**6. Real hardware fault diagnosis (held-out recording sessions)**")
+        else:
+            st.markdown("**6. Hardware-pipeline diagnosis (held-out synthetic sessions, no real rig data yet)**")
+            st.caption("The rig has not been trained on real recordings yet.")
         show_png("plots/hw_confusion.png", width=420)
 
 # ----- Cost impact tab --------------------------------------------------------------

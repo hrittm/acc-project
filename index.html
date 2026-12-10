@@ -1,84 +1,255 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>acc-project — Developing</title>
-  <style>
-    :root {
-      --bg: #ffffff;
-      --text: #36393b;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-    }
-
-    body {
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      padding: 1.5rem;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      margin: 0;
-    }
-
-    main {
-      text-align: center;
-      max-width: 400px;
-    }
-
-    .status-wrapper {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-bottom: 0.5rem;
-      font-size: 0.875rem;
-      font-weight: 500;
-      color: var(--accent);
-    }
-
-    .dot {
-      width: 8px;
-      height: 8px;
-      background-color: var(--accent);
-      border-radius: 50%;
-      display: inline-block;
-      box-shadow: 0 0 8px var(--accent);
-    }
-
-    h1 {
-      font-size: clamp(2rem, 5vw, 2.75rem);
-      font-weight: 700;
-      letter-spacing: -0.03em;
-      margin: 0 0 0.75rem 0;
-    }
-
-    p {
-      font-size: 0.98rem;
-      line-height: 1.6;
-      color: var(--muted);
-      margin: 0;
-    }
-
-    a {
-      font-size: 0.90rem;
-      line-height: 1.6;
-      color: var(--muted);
-      margin: 0;
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Predictive Maintenance Control Room: User Manual</title>
+<meta name="description" content="User manual for the Predictive Maintenance Control Room: dashboard views, models, hardware rig and command-line tools.">
+<style>
+:root{--bg:#fff;--card:#f6f8fa;--text:#1f2933;--muted:#5f6b76;--line:#e1e6eb;--accent:#0b7285;--accent-bg:#e3f6fa;--warn-bg:#fff4d6;--warn:#7a5200;--code:#eef1f4}
+@media (prefers-color-scheme:dark){:root{--bg:#12171c;--card:#1a2128;--text:#e6ebf0;--muted:#9aa7b3;--line:#2b353e;--accent:#4dc3d9;--accent-bg:#14343b;--warn-bg:#3a2f12;--warn:#f2cf7a;--code:#222b33}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif}
+a{color:var(--accent)}
+header{padding:2.5rem 1.25rem 1.5rem;max-width:920px;margin:0 auto}
+h1{font-size:clamp(1.6rem,4vw,2.3rem);line-height:1.2;margin:.2rem 0 .6rem}
+.sub{color:var(--muted);max-width:60ch;margin:0 0 1.1rem}
+.btns a{display:inline-block;margin:0 .5rem .5rem 0;padding:.55rem 1rem;border-radius:8px;text-decoration:none;font-weight:600;border:1px solid var(--accent)}
+.btns a.p{background:var(--accent);color:var(--bg)}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+nav div{max-width:920px;margin:0 auto;padding:.5rem 1.25rem;display:flex;gap:1rem;overflow-x:auto;white-space:nowrap}
+nav a{text-decoration:none;font-size:.9rem;color:var(--muted)}
+nav a:hover{color:var(--accent)}
+main{max-width:920px;margin:0 auto;padding:0 1.25rem 3rem}
+section{margin-top:2.4rem}
+h2{font-size:1.4rem;margin:0 0 .6rem;padding-bottom:.3rem;border-bottom:1px solid var(--line)}
+h3{font-size:1.05rem;margin:1.4rem 0 .3rem}
+p{margin:.4rem 0 .8rem}
+code{background:var(--code);padding:.1rem .35rem;border-radius:4px;font-size:.88em}
+pre{background:var(--code);padding:.8rem 1rem;border-radius:8px;overflow-x:auto;font-size:.86rem;line-height:1.5}
+pre code{background:none;padding:0}
+.note{background:var(--warn-bg);color:var(--warn);padding:.8rem 1rem;border-radius:8px;margin:1rem 0}
+.tip{background:var(--accent-bg);padding:.8rem 1rem;border-radius:8px;margin:1rem 0}
+.tw{overflow-x:auto;margin:.6rem 0 1rem}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{border:1px solid var(--line);padding:.45rem .7rem;text-align:left;vertical-align:top}
+th{background:var(--card)}
+ul{padding-left:1.2rem;margin:.4rem 0 .8rem}
+li{margin:.2rem 0}
+.flow{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;font-size:.95rem}
+footer{max-width:920px;margin:0 auto;padding:1.5rem 1.25rem 3rem;color:var(--muted);font-size:.88rem;border-top:1px solid var(--line)}
+</style>
 </head>
-
 <body>
-  <main>
-    <div class="status-wrapper">
-      <span class="dot" aria-hidden="true"></span>
-      <span>acc-project</span>
-    </div>
-    <h1>Developing</h1>
-    <p>This site is currently under active development. Check back soon.</p>
-    <a href="https://github.com/hrittm/acc-project" target="_blank">Source</a>
-  </main>
+<header>
+<p style="margin:0;color:var(--muted);font-size:.9rem">ACC Carnival Project Exhibition · User manual</p>
+<h1>Predictive Maintenance Control Room</h1>
+<p class="sub">A dashboard that watches a fleet of machines, warns before they fail, estimates the hours left, names the likely fault and shows which sensor trends drove each alert.</p>
+<div class="btns">
+<a class="p" href="https://pm-room.streamlit.app">Open the live app</a>
+<a href="https://github.com/hrittm/acc-project">GitHub repository</a>
+</div>
+</header>
+
+<nav><div>
+<a href="#overview">Overview</a><a href="#start">Quick start</a><a href="#views">Dashboard views</a><a href="#models">Models</a><a href="#rig">Hardware rig</a><a href="#cli">Command line</a><a href="#numbers">Reading the numbers</a><a href="#help">Troubleshooting</a><a href="#files">Files</a>
+</div></nav>
+
+<main>
+
+<section id="overview">
+<h2>1. Overview</h2>
+<div class="note"><strong>Data honesty.</strong> The fleet and the simulated live stream use generated telemetry. The models run on every packet as it arrives. Results from a real rig appear only after you record sessions with <code>hw_tools.py collect</code> and train on them. Check the badge on the Live hardware view to see which source is active.</div>
+<p>Each machine reports four hourly readings (temperature, vibration, current, pressure). The system turns recent readings into trend features and runs several models on them.</p>
+<div class="flow">Sensors → rolling features (level, variability, trend) → failure-risk, remaining-life and fault-diagnosis models → explanation (SHAP) → fleet dashboard and maintenance priority list</div>
+<p>The simulation includes three failure modes: <strong>bearing wear</strong>, <strong>overheating</strong> and <strong>electrical fault</strong>. A second pipeline handles an ESP32 sensor rig, with its own signals (vibration, current, temperature) and its own fault classes.</p>
+</section>
+
+<section id="start">
+<h2>2. Quick start</h2>
+<pre><code>python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+streamlit run app.py</code></pre>
+<p>The trained models are included in the repository, so the dashboard starts straight away. To retrain them, run <code>python train.py</code>. A simpler single-machine version is available with <code>streamlit run app_v1.py</code>.</p>
+<h3>A 60-second demo</h3>
+<ol>
+<li>Open <strong>Fleet</strong> and press <strong>Start</strong>. Machines run one simulated hour per tick.</li>
+<li>Pick a machine, choose a failure mode and press <strong>Inject fault</strong>.</li>
+<li>Watch its card turn yellow, then red. Press <strong>Inspect</strong> to open Machine detail.</li>
+<li>Read the diagnosis and the explanation, then press <strong>Send technician</strong> before it breaks.</li>
+<li>Open <strong>Cost impact</strong> to see the effect of acting early.</li>
+</ol>
+</section>
+
+<section id="views">
+<h2>3. Dashboard views</h2>
+<p>Switch between views with the selector at the top of the page. The sidebar stays available in every view.</p>
+
+<h3>Sidebar settings</h3>
+<div class="tw"><table>
+<tr><th>Control</th><th>What it does</th></tr>
+<tr><td>Seconds per simulated hour</td><td>Speed of the fleet simulation (0.05 to 1.0). Lower is faster.</td></tr>
+<tr><td>Alert threshold</td><td>Risk level at which a machine becomes <em>Critical</em> (0.40 to 0.95). Lower gives earlier alerts and more false alarms.</td></tr>
+<tr><td>Autopilot</td><td>When on, random faults appear in the fleet by themselves.</td></tr>
+<tr><td>Cost assumptions</td><td>Breakdown cost, planned maintenance cost and false-alarm cost. They feed the session cost and the Cost impact view. All values are illustrative.</td></tr>
+<tr><td>Reset everything</td><td>Starts a fresh fleet and clears the tallies.</td></tr>
+</table></div>
+
+<h3>Fleet</h3>
+<p>A grid of 12 machines, each showing status, failure risk, predicted remaining life and the likely cause once risk rises.</p>
+<ul>
+<li><strong>Status colours:</strong> green Healthy, yellow Warning (risk above 30%), red Critical (above your threshold), dark Broken.</li>
+<li><strong>Controls:</strong> Start or Pause, a machine picker, a failure-mode picker, <strong>Inject fault</strong> and <strong>Send technician</strong>. Each card has an <strong>Inspect</strong> button.</li>
+<li><strong>Counters:</strong> numbers of healthy, warning, critical and broken machines, plus the session cost.</li>
+<li><strong>Maintenance priority table:</strong> machines that need attention, sorted by predicted remaining life, with likely cause and recommended action.</li>
+<li><strong>Maintenance work orders:</strong> a log of every technician dispatch with the numbers on screen at that moment. It can be exported as CSV.</li>
+</ul>
+<p>Sending a technician to a machine with an active fault counts as a planned repair. Sending one to a healthy machine counts as unnecessary maintenance. A machine that fails first counts as an unplanned breakdown.</p>
+
+<h3>Machine detail</h3>
+<p>A closer look at the machine chosen in Fleet.</p>
+<ul>
+<li><strong>Four sensor charts</strong> with the moment of fault injection marked.</li>
+<li><strong>Risk gauge:</strong> chance of failure within the next 48 hours.</li>
+<li><strong>Predicted vs actual remaining life:</strong> the simulation knows the true value, so you can see how closely the prediction follows it.</li>
+<li><strong>Fault diagnosis:</strong> confidence for each failure mode and a recommended action.</li>
+<li><strong>Explanation (SHAP):</strong> the sensor trends pushing the risk up (red) or down (green).</li>
+<li><strong>Warning lead time:</strong> how many hours before breakdown the alert was raised.</li>
+</ul>
+
+<h3>Model lab</h3>
+<p>Evidence for the models, tested on machines that were held out of training.</p>
+<ol>
+<li>Comparison of Logistic Regression, Random Forest and Gradient Boosting.</li>
+<li>Remaining useful life: predicted against true values.</li>
+<li>Fault diagnosis confusion matrix.</li>
+<li>SHAP summary of what drives the alert.</li>
+<li>Validation on NASA C-MAPSS turbofan data (appears after you run <code>cmapss_validate.py</code>).</li>
+<li>Hardware-pipeline diagnosis. Read its heading: it says whether the result comes from real recordings or synthetic sessions.</li>
+</ol>
+
+<h3>Cost impact</h3>
+<p>Compares total cost with and without prediction on 60 simulated machines the models have never seen. A failure counts as caught if the first alert comes at least 6 hours before breakdown. Alerts more than 72 hours early count as premature. Results depend on your sidebar cost assumptions.</p>
+
+<h3>Live hardware</h3>
+<p>A live stream of sensor packets with the models running on each one. Choose the source with <strong>Stream mode</strong> at the top.</p>
+<div class="tw"><table>
+<tr><th>Mode</th><th>Use it for</th><th>Controls</th></tr>
+<tr><td>Simulated live stream</td><td>Demonstrations without hardware. Telemetry is generated with noise and drift, and inference is real.</td><td>Scenario preset, packets per second (2 to 12), Start or Pause, Reset buffer</td></tr>
+<tr><td>Serial / hardware port</td><td>A real ESP32 connected over USB.</td><td>Serial port, baud rate, Start reading</td></tr>
+</table></div>
+<p><strong>Scenario presets:</strong> Normal operation, Gradual bearing wear, Overheat drift, Electrical load spike and Loose mounting (impacts). A full healthy-to-critical run is about 192 packets.</p>
+<p><strong>Status badge:</strong> “Simulated stream active” means generated telemetry. “Hardware stream active” means a live serial port. “Stream idle” means nothing is running.</p>
+<p><strong>What you see:</strong> vibration RMS, crest factor, motor current and temperature; the 48-hour failure risk; predicted remaining life; the top diagnosis; an anomaly score; and the sensor features driving the prediction.</p>
+</section>
+
+<section id="models">
+<h2>4. Models</h2>
+<div class="tw"><table>
+<tr><th>Model</th><th>File</th><th>Predicts</th><th>Notes</th></tr>
+<tr><td>Failure alert</td><td><code>model.joblib</code></td><td>Failure within 48 hours</td><td>Random Forest, split by machine for testing</td></tr>
+<tr><td>Remaining life</td><td><code>model_rul.joblib</code></td><td>Hours until failure</td><td>Capped at 150 hours</td></tr>
+<tr><td>Fault diagnosis</td><td><code>model_diag.joblib</code></td><td>Bearing, electrical or overheat</td><td>Trained on the last 60 hours before failure</td></tr>
+<tr><td>Hardware bundle</td><td><code>hw_model.joblib</code></td><td>Diagnosis (healthy, unbalance, overload, loose), anomaly score, risk, remaining life</td><td>Diagnosis trains on real recordings when <code>hw_data/raw.csv</code> exists, otherwise on synthetic sessions</td></tr>
+</table></div>
+<p><strong>Features:</strong> for every sensor, the average, the variability and the trend over the last readings. <strong>SHAP</strong> shows how much each feature pushed a single prediction up or down. The <strong>anomaly detector</strong> (Isolation Forest) is fitted on healthy data only, so it flags behaviour unlike anything seen when the machine was healthy.</p>
+</section>
+
+<section id="rig">
+<h2>5. Hardware rig (optional)</h2>
+<p>A small motor with an ESP32 sensor node. It produces real vibration, current and temperature readings that you can sabotage safely.</p>
+<div class="tw"><table>
+<tr><th>Part</th><th>Role</th></tr>
+<tr><td>ESP32 development board</td><td>Reads the sensors and sends data over USB</td></tr>
+<tr><td>MPU6050</td><td>Three-axis vibration (I2C address 0x68)</td></tr>
+<tr><td>INA219</td><td>Motor current (I2C address 0x40)</td></tr>
+<tr><td>DS18B20 with 4.7 kΩ resistor</td><td>Motor temperature</td></tr>
+<tr><td>12 V DC motor and adapter</td><td>The machine under test</td></tr>
+</table></div>
+<h3>Wiring</h3>
+<ul>
+<li>MPU6050 and INA219 share GPIO21 (SDA) and GPIO22 (SCL). Power them from 3V3.</li>
+<li>DS18B20 data goes to GPIO4, with the 4.7 kΩ resistor between data and 3V3.</li>
+<li>Motor supply: adapter (+) to INA219 VIN+, INA219 VIN− to motor (+), motor (−) to adapter (−).</li>
+<li>Join all grounds, including the motor adapter ground.</li>
+</ul>
+<p>Flash <code>esp32_sensor_node.ino</code> with the Arduino IDE (libraries: Adafruit INA219, OneWire, DallasTemperature). At 115200 baud it prints about two lines per second:</p>
+<pre><code>DATA,rms_x,rms_y,rms_z,peak,crest,current_a,temp_c</code></pre>
+<h3>Creating faults</h3>
+<div class="tw"><table>
+<tr><th>Class</th><th>How</th><th>Expected sign</th></tr>
+<tr><td>healthy</td><td>Motor running freely</td><td>Low, steady vibration and current</td></tr>
+<tr><td>unbalance</td><td>Tape a small weight to the shaft or blade</td><td>Vibration rises</td></tr>
+<tr><td>overload</td><td>Add gentle friction to the shaft</td><td>Current rises, temperature creeps up</td></tr>
+<tr><td>loose</td><td>Loosen the mounting screws slightly</td><td>Vibration spikes (high crest factor)</td></tr>
+</table></div>
+<div class="note"><strong>Safety.</strong> Use only the 12 V supply. Keep hands, hair and loose wires away from the shaft, fix the motor firmly to its base, and never run it stalled for more than a few seconds.</div>
+<p>Temperature changes slowly (minutes). Vibration and current react immediately, so use those in short demonstrations.</p>
+</section>
+
+<section id="cli">
+<h2>6. Command-line tools</h2>
+<div class="tw"><table>
+<tr><th>Command</th><th>Purpose</th></tr>
+<tr><td><code>python train.py</code></td><td>Retrains the fleet models and writes metrics and plots</td></tr>
+<tr><td><code>python hw_tools.py collect --port COM3 --label healthy --session 1 --minutes 3</code></td><td>Records labelled rig data into <code>hw_data/raw.csv</code>. Labels: healthy, unbalance, overload, loose</td></tr>
+<tr><td><code>python hw_tools.py train</code></td><td>Trains the hardware bundle and writes the confusion plot</td></tr>
+<tr><td><code>python hw_tools.py live --port COM3</code></td><td>Streams the rig through the models into <code>hw_live.csv</code>, which the dashboard reads</td></tr>
+<tr><td><code>python hw_tools.py live --port fake --scenario bearing --speed 6</code></td><td>Same stream with generated data, for testing without hardware</td></tr>
+<tr><td><code>python cmapss_validate.py</code></td><td>Runs the pipeline on NASA C-MAPSS FD001 (needs the data in <code>cmapss/</code>)</td></tr>
+</table></div>
+<p>Useful options: <code>--baud</code>, <code>--fast</code> (no delays, fake mode), <code>--seconds</code> (stop after N seconds). Port names look like <code>COM3</code> on Windows, <code>/dev/ttyUSB0</code> on Linux and <code>/dev/cu.usbserial-…</code> on macOS.</p>
+<div class="tip"><strong>Recording tip.</strong> Record at least four sessions per class. Remount the motor and move the weight between sessions, so the held-out test is honest.</div>
+</section>
+
+<section id="numbers">
+<h2>7. Reading the numbers</h2>
+<div class="tw"><table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>Failure risk</td><td>Estimated chance the machine fails within the next 48 hours</td></tr>
+<tr><td>Predicted RUL</td><td>Estimated remaining useful life in hours. A “+” means at least that long</td></tr>
+<tr><td>Lead time</td><td>Hours between the first alert and the breakdown</td></tr>
+<tr><td>Precision and recall</td><td>Precision: how many alerts were real. Recall: how many real failures were caught</td></tr>
+<tr><td>Crest factor</td><td>Peak vibration divided by average vibration. High values suggest impacts, such as a loose mount</td></tr>
+<tr><td>Anomaly score</td><td>Below zero means the behaviour is unlike anything seen when healthy</td></tr>
+<tr><td>SHAP</td><td>How much each sensor feature pushed one prediction toward failure or health</td></tr>
+</table></div>
+</section>
+
+<section id="help">
+<h2>8. Troubleshooting</h2>
+<div class="tw"><table>
+<tr><th>Problem</th><th>What to try</th></tr>
+<tr><td>“Model files not found”</td><td>Run <code>python train.py</code> in the project folder.</td></tr>
+<tr><td>No explanations shown</td><td>Install SHAP (<code>pip install shap</code>) and restart the app.</td></tr>
+<tr><td>Model fails to load after an upgrade</td><td>Saved models need the same scikit-learn version. Install the versions in <code>requirements.txt</code> or run <code>python train.py</code>.</td></tr>
+<tr><td>Serial port will not open</td><td>Check the port name, close the Arduino serial monitor, and on Linux add your user to the <code>dialout</code> group.</td></tr>
+<tr><td>Hardware feed shows as stale</td><td>No new packets for a few seconds. Check the cable and that the sensor node is printing <code>DATA,</code> lines.</td></tr>
+<tr><td>NASA section has no numbers</td><td>Download C-MAPSS into <code>cmapss/</code> and run <code>python cmapss_validate.py</code>.</td></tr>
+<tr><td>Live hardware loads slowly the first time</td><td>If <code>hw_model.joblib</code> is missing, the app trains it from synthetic sessions once.</td></tr>
+<tr><td>Hosted app is slow to open</td><td>Free hosting sleeps when idle. Open the link a few minutes before you need it.</td></tr>
+</table></div>
+</section>
+
+<section id="files">
+<h2>9. File guide</h2>
+<div class="tw"><table>
+<tr><th>File</th><th>Role</th></tr>
+<tr><td><code>app.py</code></td><td>The dashboard</td></tr>
+<tr><td><code>simulate.py</code></td><td>Sensor simulator and feature engineering</td></tr>
+<tr><td><code>train.py</code></td><td>Trains and evaluates the fleet models</td></tr>
+<tr><td><code>hw_stream.py</code></td><td>Live packet pipeline: simulator, serial reader and hardware models</td></tr>
+<tr><td><code>hw_tools.py</code></td><td>Command-line tool for the rig</td></tr>
+<tr><td><code>esp32_sensor_node.ino</code></td><td>ESP32 firmware</td></tr>
+<tr><td><code>cmapss_validate.py</code></td><td>NASA benchmark validation</td></tr>
+<tr><td><code>metrics.json</code>, <code>plots/</code></td><td>Results shown in Model lab</td></tr>
+<tr><td><code>docs/</code></td><td>Project plan and architecture notes</td></tr>
+</table></div>
+</section>
+
+</main>
+<footer>Predictive Maintenance Control Room · MIT licence · Built for the ACC Carnival Project Exhibition. Costs and simulated results are illustrative and do not describe any real factory.</footer>
 </body>
 </html>

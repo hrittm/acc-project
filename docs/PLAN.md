@@ -37,14 +37,14 @@ ACC Carnival Project Exhibition — an end-to-end predictive maintenance simulat
 ### 30-Second Pitch
 1. **Hook:** "What if a machine could tell you it's about to break, two days before it does?"
 2. **Problem:** "Unplanned breakdowns cost factories millions in downtime and emergency repairs."
-3. **Demo:** "Here is a live fleet and an ESP32 sensor rig. Inject a fault—or switch to the live hardware stream—and watch the models predict failure, diagnose the cause, and explain which sensor drove the alert."
+3. **Demo:** "Here is a live fleet and an ESP32 sensor rig pipeline. Inject a fault—or start the live hardware stream (simulated or ESP32 serial)—and watch the models predict failure, diagnose the cause, and explain which sensor drove the alert."
 4. **Impact:** "Catching faults early turns expensive unplanned breakdowns into scheduled maintenance."
 
 ### Likely Q&A
 
 | Question | Answer |
 | --- | --- |
-| Is the data real? | The fleet simulation uses physical degradation patterns, we benchmark the same pipeline on NASA C-MAPSS turbofan data, and the Live Hardware tab runs the exact same pipeline on real ESP32 sensor packets. |
+| Is the data real? | The fleet simulation uses physical degradation patterns, we benchmark the same pipeline on NASA C-MAPSS turbofan data, and the Live Hardware tab runs the exact same pipeline on either simulated packets or real ESP32 serial packets (real-rig metrics appear only after collecting and training on real recordings). |
 | Why Random Forest? | It handles nonlinear sensor relationships, needs minimal tuning, and supports fast exact SHAP explanations. |
 | How did you prevent data leakage? | We split train and test by machine/session (`GroupShuffleSplit` / `GroupKFold`), never by individual rows. |
 | Why prioritize recall over accuracy? | Failures are rare compared to normal operation, and missing a breakdown is far costlier than a false alarm. |

@@ -38,11 +38,9 @@ Thumbs.db
 .agents/
 .claude/
 
-# Hardware rig runtime data & local model
+# Hardware rig runtime data
 hw_data/
 hw_live.csv
-hw_model.joblib
 
-# NASA C-MAPSS dataset & local validation output
+# NASA C-MAPSS dataset
 cmapss/
-cmapss_results.json

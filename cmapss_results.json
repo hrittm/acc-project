@@ -1,0 +1,13 @@
+{
+  "engines_train": 100,
+  "val_rmse": 16.519372449810493,
+  "val_mae": 12.041281197146418,
+  "baseline_rmse_predict_mean": 41.61963327801012,
+  "val_precision_fail30": 0.7767379679144385,
+  "val_recall_fail30": 0.9370967741935484,
+  "test_rmse_official": 20.2865890383016,
+  "test_mae_official": 14.438199131106549,
+  "test_engines": 100,
+  "test_precision_fail30": 0.875,
+  "test_recall_fail30": 0.84
+}
