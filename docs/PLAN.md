@@ -1,226 +1,63 @@
-# Predictive Maintenance Simulation: 2-Night Build Plan
+# Predictive Maintenance Control Room: Project Plan
 
-ACC Carnival Project Exhibition. A fast, winning-focused plan to build, demo and pitch in 1-2 nights.
+ACC Carnival Project Exhibition — an end-to-end predictive maintenance simulation, explainable AI dashboard, and ESP32 hardware rig.
 
-## The One-Line Pitch
+## Core Goal
 
-"Factories lose money when machines break without warning. We simulate sensor data from a fleet of machines, train a model to predict failures early, and show how much downtime it saves."
+> "Factories lose money when machines break without warning. We simulate and stream multi-sensor telemetry from machines, train models to predict failures early, diagnose the fault mode, and show how much downtime and cost predictive maintenance saves."
 
-## Scope: What to Build and What to Cut
+## Project Phases
 
-**Must have (the winning core):**
+### 1. Sensor Simulation & Feature Engineering (`simulate.py`)
+- Simulate hourly readings (`temp`, `vib`, `current`, `pressure`) across three failure modes: `bearing`, `overheat`, and `electrical`.
+- Compute rolling statistics over a 12-hour window (`mean`, `std`, `slope`) per machine to capture degradation trends.
 
-- A sensor data simulator with 3 failure modes
-- Feature engineering plus one Random Forest model (failure in next N hours: yes/no)
-- A Streamlit dashboard with a live sensor chart, health indicator, and an **Inject Fault** button
-- A with-prediction vs without-prediction cost comparison
+### 2. Model Training & Validation (`train.py`, `cmapss_validate.py`)
+- **Machine-wise split (`GroupShuffleSplit`):** train and evaluate by machine ID, never by row, to prevent data leakage.
+- **Models trained:**
+  - `model.joblib` — 48 h failure alert classifier (compared across Logistic Regression, Random Forest, and Gradient Boosting in `metrics.json`).
+  - `model_rul.joblib` — Remaining Useful Life (RUL) regressor.
+  - `model_diag.joblib` — Fault-mode classifier (`bearing`, `electrical`, `overheat`).
+- **Explainability:** SHAP feature contributions (`shap.TreeExplainer`) saved to `plots/shap_summary.png` and computed live in the dashboard.
+- **Real-data benchmark:** `cmapss_validate.py` validates the same rolling-feature + Random Forest approach on NASA C-MAPSS `FD001`.
 
-**Cut for now (mention as future work):**
+### 3. Control Room Dashboard (`app.py`)
+- **Fleet:** 8-machine live grid, fault injection, technician dispatch, priority queue, and work-order audit log with CSV export.
+- **Machine detail:** 4-sensor live chart, 48 h failure-risk gauge, RUL prediction vs. truth, fault diagnosis, and live SHAP drivers.
+- **Model lab:** Held-out metrics, model comparison, RUL scatter, confusion matrices, SHAP summary, and NASA C-MAPSS results.
+- **Cost impact:** With-prediction vs. run-to-failure cost comparison based on configurable sidebar cost assumptions.
+- **Live hardware:** Real-time inference over `hw_live.csv` from either the built-in scenario simulator or the ESP32 serial stream.
 
-- RUL regression, deep learning, real hardware, multiple model comparisons
+### 4. ESP32 Hardware Rig (`esp32_sensor_node.ino`, `hw_stream.py`, `hw_tools.py`)
+- **Sensors:** MPU6050 (vibration RMS, peak, crest), INA219 (motor current), and DS18B20 (temperature) streaming at 115200 baud.
+- **Shared pipeline (`hw_stream.py`):** 5-packet rolling features feeding a 4-model bundle (`hw_model.joblib`: diagnosis, IsolationForest anomaly score, 48 h failure risk, and RUL).
 
-If you finish early on night 2, add RUL regression as a bonus.
+## Exhibition Pitch & Q&A
 
-## Night 1: Data and Model (about 4-5 hours)
+### 30-Second Pitch
+1. **Hook:** "What if a machine could tell you it's about to break, two days before it does?"
+2. **Problem:** "Unplanned breakdowns cost factories millions in downtime and emergency repairs."
+3. **Demo:** "Here is a live fleet and an ESP32 sensor rig. Inject a fault—or switch to the live hardware stream—and watch the models predict failure, diagnose the cause, and explain which sensor drove the alert."
+4. **Impact:** "Catching faults early turns expensive unplanned breakdowns into scheduled maintenance."
 
-### Hour 1: Set up
+### Likely Q&A
 
-```
-pip install numpy pandas scikit-learn streamlit plotly joblib
-```
-
-Create a folder with three files: `simulate.py`, `train.py`, `app.py`.
-
-### Hours 1-2: `simulate.py` (the data simulator)
-
-Each machine runs until failure. Readings are taken every hour. Healthy values sit near a baseline plus noise. After a random degradation start, values drift according to the failure mode.
-
-```python
-import numpy as np
-import pandas as pd
-
-MODES = ["bearing", "overheat", "electrical"]
-
-def simulate_machine(machine_id, rng):
-    life = int(rng.integers(300, 700))          # hours until failure
-    onset = int(life * rng.uniform(0.6, 0.85))  # degradation starts here
-    mode = rng.choice(MODES)
-    rows = []
-    for t in range(life):
-        temp = 60 + rng.normal(0, 1.5)
-        vib = 2.0 + rng.normal(0, 0.2)
-        cur = 10 + rng.normal(0, 0.4)
-        pres = 5 + rng.normal(0, 0.1)
-        if t > onset:
-            p = (t - onset) / (life - onset)    # 0 to 1 progress to failure
-            if mode == "bearing":
-                vib += 6 * p**2 + rng.normal(0, 0.3 * p)
-                temp += 8 * p
-            elif mode == "overheat":
-                temp += 30 * p
-                pres += 1.5 * p
-            else:
-                cur += rng.normal(0, 2.5 * p) + 3 * p
-                vib += 1.0 * p
-        rows.append((machine_id, t, temp, vib, cur, pres, life - t, mode))
-    return rows
-
-def build_dataset(n_machines=150, seed=42):
-    rng = np.random.default_rng(seed)
-    all_rows = []
-    for m in range(n_machines):
-        all_rows += simulate_machine(m, rng)
-    return pd.DataFrame(all_rows, columns=[
-        "machine", "hour", "temp", "vib", "current", "pressure", "rul", "mode"])
-```
-
-Optional realism (5 minutes each): randomly drop 2% of readings, and make 10% of machines fail abruptly with almost no drift.
-
-### Hours 2-3: Feature engineering
-
-Rolling statistics over the last 12 readings per machine capture trends that raw values miss.
-
-```python
-SENSORS = ["temp", "vib", "current", "pressure"]
-
-def add_features(df, w=12):
-    df = df.sort_values(["machine", "hour"]).copy()
-    g = df.groupby("machine")
-    for s in SENSORS:
-        df[f"{s}_mean"] = g[s].transform(lambda x: x.rolling(w, min_periods=1).mean())
-        df[f"{s}_std"] = g[s].transform(lambda x: x.rolling(w, min_periods=1).std().fillna(0))
-        df[f"{s}_slope"] = g[s].transform(lambda x: x.diff(w).fillna(0) / w)
-    return df
-
-FEATURES = [c for s in SENSORS for c in (f"{s}_mean", f"{s}_std", f"{s}_slope")]
-```
-
-### Hours 3-4: `train.py` (the model)
-
-Target: will the machine fail within the next 48 hours? **Split by machine, not by row.** This avoids data leakage and is the detail ML-savvy judges look for.
-
-```python
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import GroupShuffleSplit
-from sklearn.metrics import classification_report, confusion_matrix
-import joblib
-
-df = add_features(build_dataset())
-df["fail_soon"] = (df["rul"] <= 48).astype(int)
-
-split = GroupShuffleSplit(test_size=0.25, random_state=0)
-tr, te = next(split.split(df, groups=df["machine"]))
-X_tr, y_tr = df.iloc[tr][FEATURES], df.iloc[tr]["fail_soon"]
-X_te, y_te = df.iloc[te][FEATURES], df.iloc[te]["fail_soon"]
-
-model = RandomForestClassifier(n_estimators=200, class_weight="balanced",
-                               random_state=0, n_jobs=-1)
-model.fit(X_tr, y_tr)
-pred = model.predict(X_te)
-print(classification_report(y_te, pred))
-print(confusion_matrix(y_te, pred))
-joblib.dump(model, "model.joblib")
-```
-
-Save three things for the poster: the confusion matrix, precision and recall, and the feature importance chart (`model.feature_importances_`).
-
-**Night 1 checkpoint:** you have a trained model and recall above roughly 85-90% on the failing class. If recall is low, increase the degradation drift strength in the simulator or widen the rolling window. Don't spend more than 30 minutes tuning.
-
-## Night 2: Dashboard and Pitch (about 4-5 hours)
-
-### Hours 1-3: `app.py` (Streamlit dashboard)
-
-Simulate a live machine by stepping through one hour per refresh. Core elements:
-
-1. **Machine selector** and a **Start / Pause** control
-2. **Live line chart** of the four sensors (Plotly)
-3. **Health gauge:** use the model's failure probability. Green below 0.3, yellow 0.3-0.7, red above 0.7
-4. **Inject Fault button:** switch the running machine to a chosen failure mode immediately, so visitors watch the gauge turn red
-5. **Alert banner:** "Maintenance recommended within 48 hours" when probability crosses the threshold
-
-Structure sketch:
-
-```python
-import streamlit as st, time, joblib, plotly.graph_objects as go
-
-model = joblib.load("model.joblib")
-if "state" not in st.session_state:
-    st.session_state.state = {"hour": 0, "fault": None, "history": []}
-
-fault = st.selectbox("Failure mode", ["bearing", "overheat", "electrical"])
-if st.button("Inject Fault"):
-    st.session_state.state["fault"] = fault
-    st.session_state.state["fault_start"] = st.session_state.state["hour"]
-
-# 1. generate the next reading (baseline + drift if fault is active)
-# 2. append to history, compute rolling features
-# 3. prob = model.predict_proba(features)[0][1]
-# 4. draw chart, gauge, alert
-# 5. time.sleep(0.5); st.rerun()
-```
-
-Tip: ask me to write the full `app.py` and I will give you a complete working file, so you don't lose time debugging layout.
-
-### Hour 3-4: Cost comparison panel
-
-A simple, honest calculation that sells the value:
-
-| Assumption | Value |
+| Question | Answer |
 | --- | --- |
-| Unplanned breakdown cost | 10,000 per event (downtime plus emergency repair) |
-| Planned maintenance cost | 2,000 per event |
-| Model recall | from your results |
-| False alarm cost | 500 per false alarm |
+| Is the data real? | The fleet simulation uses physical degradation patterns, we benchmark the same pipeline on NASA C-MAPSS turbofan data, and the Live Hardware tab runs the exact same pipeline on real ESP32 sensor packets. |
+| Why Random Forest? | It handles nonlinear sensor relationships, needs minimal tuning, and supports fast exact SHAP explanations. |
+| How did you prevent data leakage? | We split train and test by machine/session (`GroupShuffleSplit` / `GroupKFold`), never by individual rows. |
+| Why prioritize recall over accuracy? | Failures are rare compared to normal operation, and missing a breakdown is far costlier than a false alarm. |
+| What if the threshold is too sensitive? | The alert threshold and cost assumptions are adjustable live in the sidebar to trade false alarms against missed failures. |
 
-Compute total cost over the 150 simulated machines in both scenarios and show the saving as a percentage. Label it clearly as "based on simulation assumptions".
+## Exhibition Checklist
 
-### Hour 4-5: Poster and pitch
-
-**Poster (one page):**
-
-- Title and one-line pitch
-- Architecture diagram: Sensors → Feature extraction → Random Forest → Alert → Maintenance
-- Sample sensor chart showing the degradation curve
-- Confusion matrix and feature importance chart
-- Cost savings number
-- Limitations and future work (a short list)
-
-## The 30-Second Pitch Script
-
-1. **Hook (5 sec):** "What if a machine could tell you it's about to break, two days before it does?"
-2. **Problem (5 sec):** "Unplanned breakdowns cost factories millions in downtime."
-3. **Demo (15 sec):** "This is a simulated machine. Press Inject Fault and watch the model detect the problem before failure."
-4. **Impact (5 sec):** "In our simulation, this cut maintenance costs by X%."
-
-## Q&A Cheat Sheet
-
-| Likely question | Strong answer |
-| --- | --- |
-| Is the data real? | No, it's simulated using physical failure patterns. Real deployment needs real sensor logs, and the same pipeline would apply. |
-| Why Random Forest? | Handles nonlinear sensor relationships, needs little tuning, and gives feature importance for explainability. |
-| How did you avoid data leakage? | We split train and test by machine, not by row, so the model never sees test machines during training. |
-| Why recall over accuracy? | Failures are rare, so accuracy is misleading. Missing a failure is far more costly than a false alarm. |
-| What would you improve? | Real data, LSTM or survival models for RUL, per-machine calibration, and alert threshold tuning based on actual costs. |
-| What if the model is wrong? | Alert thresholds are adjustable. We trade false alarms against missed failures based on cost. |
-
-## Time-Saving Rules
-
-- Don't tune the model beyond 30 minutes. The demo matters more than 2% extra accuracy.
-- Get the dashboard working with the Inject Fault button before polishing anything.
-- Record a screen capture of a perfect demo run as a backup in case the laptop or Wi-Fi misbehaves.
-- Rehearse the pitch out loud at least 3 times.
-- Pre-train and save the model so the app starts instantly at the exhibition.
-
-## Final Checklist
-
-- [ ] Simulator generates 150 machines with 3 failure modes
-- [ ] Model trained with machine-wise split, recall reported
-- [ ] Dashboard runs live with Inject Fault button
-- [ ] Cost comparison panel with stated assumptions
-- [ ] Poster printed or on-screen with architecture and results
-- [ ] Backup demo video recorded
+- [x] Multi-machine sensor simulator with 3 failure modes (`simulate.py`)
+- [x] Machine-wise model training, RUL regression, fault diagnosis & SHAP (`train.py`)
+- [x] Interactive 5-view Streamlit Control Room (`app.py`)
+- [x] Cost comparison panel & work-order CSV export (`app.py`)
+- [x] ESP32 firmware & unified live hardware pipeline (`esp32_sensor_node.ino`, `hw_stream.py`, `hw_tools.py`)
+- [x] NASA C-MAPSS FD001 real-data validation (`cmapss_validate.py`)
+- [ ] Poster / slides ready with architecture and results
+- [ ] Backup demo recording captured
 - [ ] Pitch and Q&A rehearsed
-
-## Next Step
-
-Start with `simulate.py` tonight. If you want, I can write the complete `app.py` dashboard and the cost calculator so you only need to run and polish it.
