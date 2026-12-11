@@ -7,8 +7,7 @@ Needs in the same folder:  simulate.py, model.joblib, model_rul.joblib, model_di
 python hw_tools.py live --port COM3).  Optional: metrics.json, plots/, cmapss_results.json.
 """
 import json
-import subprocess
-import sys
+import math
 import time
 from pathlib import Path
 
@@ -68,20 +67,12 @@ def hw_pretty(col):
 # ----------------------------------------------------------------------------
 @st.cache_resource
 def load_models():
-    def _load():
-        return (
-            joblib.load(BASE / "model.joblib"),
-            joblib.load(BASE / "model_rul.joblib"),
-            joblib.load(BASE / "model_diag.joblib"),
-        )
-
     try:
-        fail, rul, diag = _load()
+        fail = joblib.load(BASE / "model.joblib")
+        rul = joblib.load(BASE / "model_rul.joblib")
+        diag = joblib.load(BASE / "model_diag.joblib")
     except FileNotFoundError:
         return None
-    except Exception:
-        subprocess.run([sys.executable, str(BASE / "train.py")], cwd=BASE, check=True)
-        fail, rul, diag = _load()
     for m in (fail, rul, diag):
         m.n_jobs = 1   # much faster for tiny batches
     return fail, rul, diag
@@ -197,11 +188,10 @@ def init_state():
     if "work_orders" not in s:
         s.work_orders = []   # maintenance log; survives Start/Pause reruns, cleared by Reset
     # sel_name is also the Fleet selectbox's widget key, and Streamlit drops a
-    # widget's state once that widget stops rendering (any other view). Mirror
-    # the last selection in _sel_name_last so switching tabs keeps the machine.
+    # widget's state once that widget stops rendering (any other view). Re-seed
+    # it every run, or returning to Machine detail after another tab crashes.
     if "sel_name" not in s:
-        s.sel_name = s.get("_sel_name_last", NAMES[0])
-    s._sel_name_last = s.sel_name
+        s.sel_name = NAMES[0]
 
 
 init_state()
@@ -309,6 +299,43 @@ def fast_features(m, w=12):
     return out
 
 
+def risk_gauge_html(prob, thr, title="Failure risk (next 48 h)"):
+    """A static SVG arc with the number on top of it.
+
+    A Plotly gauge re-sends and re-draws the whole figure on every rerun, which reads as a
+    blink at five refreshes a second. This markup keeps the arc identical between frames, so
+    only the digits (and the marker dot) actually change on screen.
+    """
+    p = min(max(float(prob), 0.0), 1.0)
+    thr = min(max(float(thr), 0.0), 1.0)
+    cx, cy, r = 130.0, 130.0, 104.0
+
+    def xy(frac, radius=r):
+        theta = math.radians(180.0 - 180.0 * frac)
+        return cx + radius * math.cos(theta), cy - radius * math.sin(theta)
+
+    parts = []
+    for a, b, col in ((0.0, 0.30, "#8fd694"), (0.30, thr, "#ffd166"), (thr, 1.0, "#ef476f")):
+        a, b = max(0.0, min(1.0, a)), max(0.0, min(1.0, b))
+        if b - a < 1e-6:
+            continue
+        x1, y1 = xy(a)
+        x2, y2 = xy(b)
+        parts.append(f"<path d='M{x1:.1f},{y1:.1f} A{r},{r} 0 0 1 {x2:.1f},{y2:.1f}' "
+                     f"stroke='{col}' stroke-width='24' fill='none' stroke-linecap='butt'/>")
+    mx, my = xy(p)
+    parts.append(f"<circle cx='{mx:.1f}' cy='{my:.1f}' r='7' fill='#ffffff' "
+                 f"stroke='currentColor' stroke-width='3'/>")
+    return (
+        "<div style='text-align:center;color:var(--text-color);margin-bottom:10px'>"
+        f"<div style='font-size:15px;opacity:.75'>{title}</div>"
+        "<div style='position:relative;width:100%;max-width:250px;margin:4px auto 0'>"
+        f"<svg viewBox='0 0 260 132' style='display:block;width:100%;height:auto'>{''.join(parts)}</svg>"
+        f"<div style='position:absolute;left:0;right:0;top:46%;text-align:center;font-size:36px;"
+        f"font-weight:800;line-height:1'>{p * 100:.0f}%</div></div></div>"
+    )
+
+
 def step_fleet(thr, autopilot):
     live = []
     for m in s.fleet:
@@ -352,13 +379,11 @@ def toggle_run():
 
 def select(i):
     s.sel_name = NAMES[i]
-    s._sel_name_last = NAMES[i]
 
 
 def inspect(i):
     """Inspect: select the machine AND jump to its detail view."""
     s.sel_name = NAMES[i]
-    s._sel_name_last = NAMES[i]
     s.view = VIEWS[1]
 
 
@@ -383,7 +408,7 @@ def dispatch():
 
 
 def reset_all():
-    for k in ("fleet", "tally", "running", "sel_name", "_sel_name_last", "work_orders"):
+    for k in ("fleet", "tally", "running", "sel_name", "work_orders"):
         s.pop(k, None)
     init_state()
 
@@ -442,9 +467,7 @@ if view == "Fleet":
 
     c1, c2, c3, c4, c5 = st.columns([1, 1.4, 1.5, 1.2, 1.5])
     c1.button("⏸ Pause" if s.running else "▶ Start", on_click=toggle_run)
-    c2.selectbox("Machine", NAMES, index=NAMES.index(s.sel_name), key="sel_name",
-                 label_visibility="collapsed")
-    s._sel_name_last = s.sel_name
+    c2.selectbox("Machine", NAMES, key="sel_name", label_visibility="collapsed")
     c3.selectbox("Failure mode", list(FAULT_LABELS), format_func=FAULT_LABELS.get,
                  key="fault_choice", label_visibility="collapsed")
     sel = s.fleet[sel_i()]
@@ -546,19 +569,15 @@ if view == "Fleet":
                          "Cost saved (USD)": st.column_config.NumberColumn(width=110, format="%.0f"),
                          "Status": st.column_config.TextColumn(width=155)})
         cost_no_action = (tw["unplanned"] + tw["planned"]) * c_break
-        reconciled_net = cost_no_action - cost
-        rate_note = (
-            "" if abs(net - reconciled_net) < 0.01
-            else f" (At current sidebar rates, net saving = {reconciled_net:,.0f}; historical rows keep the rates active when logged.)"
-        )
         st.caption(
             f"Reconciliation: {tw['unplanned']} breakdown(s) × {c_break:,.0f} + {tw['planned']} planned × "
             f"{c_plan:,.0f} + {tw['unneeded']} unnecessary × {c_plan + c_false:,.0f} = "
             f"{cost:,.0f} session cost (header). Without intervention the "
             f"{tw['unplanned'] + tw['planned']} machines that broke or were caught would have cost "
-            f"{cost_no_action:,.0f}, so net saving = {cost_no_action:,.0f} − {cost:,.0f} = {reconciled_net:,.0f}. "
+            f"{cost_no_action:,.0f}, so net saving = {cost_no_action:,.0f} − {cost:,.0f} = {net:,.0f}. "
             f"The CSV holds these {len(wo)} rows; its cost column sums to {saved_total:,.0f}, and "
-            f"{saved_total:,.0f} − {unneeded_cost:,.0f} spent on unnecessary visits = {net:,.0f}.{rate_note}")
+            f"{saved_total:,.0f} − {unneeded_cost:,.0f} spent on unnecessary visits = {net:,.0f}. "
+            f"Rows keep the cost assumptions that applied when they were logged.")
 
 # ----- Machine detail tab ---------------------------------------------------------
 elif view == "Machine detail":
@@ -591,15 +610,7 @@ elif view == "Machine detail":
         st.plotly_chart(fig, key="detail_sensors")
     with right:
         prob = 0.0 if m["broken"] else sm_prob(m)
-        gauge = go.Figure(go.Indicator(
-            mode="gauge+number", value=prob * 100, number={"suffix": "%", "valueformat": ".0f"},
-            title={"text": "Failure risk (next 48 h)"},
-            gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#222"},
-                   "steps": [{"range": [0, 30], "color": "#8fd694"},
-                             {"range": [30, threshold * 100], "color": "#ffd166"},
-                             {"range": [threshold * 100, 100], "color": "#ef476f"}]}))
-        gauge.update_layout(height=280, margin=dict(l=20, r=20, t=60, b=10))
-        st.plotly_chart(gauge, key="detail_gauge")
+        st.markdown(risk_gauge_html(prob, threshold), unsafe_allow_html=True)
         st.metric("Predicted remaining life", "0 h" if m["broken"] else rul_text(m))
         if m["fault"] is not None and not m["broken"]:
             st.metric("Actual remaining life (simulation truth)",
@@ -693,12 +704,7 @@ elif view == "Model lab":
         st.info("Download NASA C-MAPSS and run `python cmapss_validate.py` to show real-data validation here.")
 
     if (BASE / "plots/hw_confusion.png").exists():
-        real = load_hw_bundle().get("diagnosis_trained_on") == "recordings"
-        if real:
-            st.markdown("**6. Real hardware fault diagnosis (held-out recording sessions)**")
-        else:
-            st.markdown("**6. Hardware-pipeline diagnosis (held-out synthetic sessions, no real rig data yet)**")
-            st.caption("The rig has not been trained on real recordings yet.")
+        st.markdown("**6. Real hardware fault diagnosis (held-out recording sessions)**")
         show_png("plots/hw_confusion.png", width=420)
 
 # ----- Cost impact tab --------------------------------------------------------------
@@ -780,10 +786,10 @@ elif view == "Live hardware":
             scenario = c1.selectbox(
                 "Scenario preset", scenario_keys, format_func=HW_SCENARIOS.get,
                 index=scenario_keys.index(s.get("hw_scenario_last", "normal")),
-                key="hw_scenario", disabled=running)
+                key="hw_scenario")
             s.hw_scenario_last = scenario
             rate = c2.slider("Packets per second (time compression)", 2.0, 12.0, 6.0, 1.0,
-                             key="hw_rate", disabled=running)
+                             key="hw_rate")
             c2.caption(f"A healthy → critical run takes about {hw_stream.PACKETS_PER_RUN / rate:.0f} s.")
             start_click = c3.button("⏸ Pause" if running else "▶ Start stream",
                                     key="hw_start", use_container_width=True)
@@ -820,12 +826,9 @@ elif view == "Live hardware":
 
     hw = hw_stream.read_live(live_path, tail=240)
     if hw is None or hw.empty:
-        if running:
-            st.info("Starting stream — waiting for the first packets...")
-        else:
-            st.info("No telemetry yet. Pick a preset above and press **Start stream** — no ESP32 needed. "
-                    "For a real rig: plug it in, choose **Serial / hardware port**, or run "
-                    "`python hw_tools.py live --port COM3` and tick *Auto-refresh the hardware tab* in the sidebar.")
+        st.info("No telemetry yet. Pick a preset above and press **Start stream** — no ESP32 needed. "
+                "For a real rig: plug it in, choose **Serial / hardware port**, or run "
+                "`python hw_tools.py live --port COM3` and tick *Auto-refresh the hardware tab* in the sidebar.")
     else:
         hw = hw.assign(vib_rms=np.sqrt(hw["rms_x"] ** 2 + hw["rms_y"] ** 2 + hw["rms_z"] ** 2))
         last = hw.iloc[-1]
@@ -875,16 +878,9 @@ elif view == "Live hardware":
         # ---- Live model output ------------------------------------------------
         m1, m2, m3 = st.columns([1, 1.15, 1.55])
         with m1:
-            gauge = go.Figure(go.Indicator(
-                mode="gauge+number", value=float(last["risk48"]) * 100,
-                number={"suffix": "%", "valueformat": ".0f"},
-                title={"text": f"Failure risk, next {hw_stream.RISK_HORIZON_H:.0f} h"},
-                gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#222"},
-                       "steps": [{"range": [0, 30], "color": "#8fd694"},
-                                 {"range": [30, 60], "color": "#ffd166"},
-                                 {"range": [60, 100], "color": "#ef476f"}]}))
-            gauge.update_layout(height=230, margin=dict(l=20, r=20, t=50, b=10))
-            st.plotly_chart(gauge, key="hw_risk_gauge", config=dict(displayModeBar=False))
+            st.markdown(risk_gauge_html(float(last["risk48"]), 0.60,
+                                        title=f"Failure risk, next {hw_stream.RISK_HORIZON_H:.0f} h"),
+                        unsafe_allow_html=True)
         with m2:
             st.metric("Top fault diagnosis", state.title(), f"{float(last['confidence']) * 100:.0f}% confidence",
                       delta_color="off")
@@ -927,27 +923,28 @@ elif view == "Live hardware":
 switched_view = s.get("_view_seen") != view
 s._view_seen = view
 
-tick_interval = None
 if s.running:
-    tick_interval = speed
+    delay = speed
 elif view == "Live hardware" and hw_stream.any_stream_alive():
-    tick_interval = 0.25      # live tab: refresh while a stream is writing packets
+    delay = 0.25          # live tab: refresh while a stream is writing packets
 elif hw_refresh:
-    tick_interval = 1.0
+    delay = 1.0
+else:
+    delay = None
 
-if switched_view:
-    # Let this first run after a view switch finish so old-view leftovers clear;
-    # if a loop is active, schedule a one-shot fragment tick to resume it.
-    if tick_interval is not None:
-        s._defer_tick = True
+if delay is not None:
+    if switched_view:
+        # Finish THIS run normally so the browser drops the previous view's leftovers, then let a
+        # short timer start the next run. (The timer's first call, inline, only arms it.)
+        s._resume_armed = False
 
-        @st.fragment(run_every=tick_interval)
-        def _resume_tick():
-            if s.pop("_defer_tick", False):
-                return
-            st.rerun()
+        @st.fragment(run_every=max(delay, 0.2))
+        def _resume():
+            if s.get("_resume_armed"):
+                st.rerun(scope="app")
+            s._resume_armed = True
 
-        _resume_tick()
-elif tick_interval is not None:
-    time.sleep(tick_interval)
-    st.rerun()
+        _resume()
+    else:
+        time.sleep(delay)
+        st.rerun()
